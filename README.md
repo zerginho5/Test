@@ -1,6 +1,11 @@
 # Notification Hub (PoC)
 
-Microservicio minimalista de notificaciones en **Node.js (CommonJS)** y **Express**, con carga dinámica de canales, aislamiento de fallos por canal, pruebas con Jest y soporte para Docker.
+Microservicio minimalista de notificaciones en **Node.js (CommonJS)** y **Express**, con carga dinámica de canales, aislamiento de fallos por canal, integración opcional con **SendGrid**, pruebas con Jest, interfaz web de pruebas y soporte para Docker.
+
+## Demo en vivo (Render)
+
+- **URL:** `https://<tu-servicio>.onrender.com` *(abre la interfaz HTML para probar el endpoint directamente desde el navegador)*.
+- **Nota:** Al estar desplegado en el plan gratuito de Render, la primera petición tras un periodo de inactividad puede tardar ~30 segundos en despertar la instancia (*cold start*).
 
 ## Estructura
 
@@ -8,6 +13,7 @@ Microservicio minimalista de notificaciones en **Node.js (CommonJS)** y **Expres
 .
 ├── app.js
 ├── app.test.js
+├── index.html
 ├── Dockerfile
 ├── docker-compose.yml
 ├── package.json

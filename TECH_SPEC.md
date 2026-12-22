@@ -116,6 +116,7 @@ flowchart LR
 | `POST` | `/v1/notifications/dispatch` | **Endpoint único de negocio** para recibir eventos y despachar notificaciones. |
 | `GET` | `/v1/notifications/channels` | Soporte operativo: lista los canales cargados dinámicamente. |
 | `GET` | `/health` | *Healthcheck* de disponibilidad (`{ "status": "ok" }`). |
+| `GET` | `/` | Interfaz web ligera (`index.html`) para pruebas manuales interactivas del endpoint. |
 
 ### 3.2 Petición (`POST /v1/notifications/dispatch`)
 
@@ -219,6 +220,8 @@ module.exports = {
   },
 };
 ```
+
+> **Integración real en la PoC:** `channels/email.js` soporta envío real mediante la API v3 de **SendGrid** usando el `fetch` nativo de Node (con timeout de 5 s vía `AbortSignal.timeout`) cuando se configuran `SENDGRID_API_KEY` y `SENDGRID_FROM_EMAIL`, con respaldo automático en modo simulado si las credenciales no están presentes.
 
 ---
 
