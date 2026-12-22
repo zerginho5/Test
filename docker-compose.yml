@@ -1,0 +1,9 @@
+services:
+  notification-hub:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      SENDGRID_API_KEY: "${SENDGRID_API_KEY:-}"
+      SENDGRID_FROM_EMAIL: "${SENDGRID_FROM_EMAIL:-}"

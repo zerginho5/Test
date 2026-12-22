@@ -1,0 +1,16 @@
+{
+  "name": "notification-hub",
+  "version": "1.0.0",
+  "description": "Notification Hub PoC built with Node.js and Express",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "test": "jest"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "jest": "^30.5.2"
+  }
+}
