@@ -44,6 +44,10 @@ async function send(eventType, payload) {
   const apiKey = process.env.SENDGRID_API_KEY;
   const fromEmail = process.env.SENDGRID_FROM_EMAIL;
 
+  if ((apiKey && !fromEmail) || (!apiKey && fromEmail)) {
+    throw new Error('Incomplete SendGrid configuration: both SENDGRID_API_KEY and SENDGRID_FROM_EMAIL are required');
+  }
+
   if (apiKey && fromEmail) {
     await sendWithSendGrid({
       apiKey,

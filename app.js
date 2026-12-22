@@ -1,6 +1,41 @@
+const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const { getChannel, listChannels } = require('./channels');
+
+function loadLocalEnv() {
+  if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) {
+    return;
+  }
+  const envPath = path.join(__dirname, '.env');
+  if (!fs.existsSync(envPath)) {
+    return;
+  }
+  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      continue;
+    }
+    const separatorIndex = trimmed.indexOf('=');
+    if (separatorIndex === -1) {
+      continue;
+    }
+    const key = trimmed.slice(0, separatorIndex).trim();
+    let value = trimmed.slice(separatorIndex + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (key && process.env[key] === undefined) {
+      process.env[key] = value;
+    }
+  }
+}
+
+loadLocalEnv();
 
 const PORT = process.env.PORT || 3000;
 
@@ -146,8 +181,11 @@ app.use((err, _req, res, _next) => {
 });
 
 if (require.main === module) {
+  const emailMode = process.env.SENDGRID_API_KEY && process.env.SENDGRID_FROM_EMAIL ? 'sendgrid' : 'simulated';
   app.listen(PORT, () => {
-    console.log(`Notification Hub listening on port ${PORT} (channels: ${listChannels().join(', ')})`);
+    console.log(
+      `Notification Hub listening on port ${PORT} (channels: ${listChannels().join(', ')}; email: ${emailMode})`,
+    );
   });
 }
 
