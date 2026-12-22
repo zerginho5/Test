@@ -62,6 +62,7 @@ docker run -p 3000:3000 notification-hub
 
 ## Endpoints
 
+- `GET /` — Interfaz HTML interactiva (`index.html`) para probar el endpoint desde el navegador.
 - `GET /health` — Verifica que el servicio está activo (`{ "status": "ok" }`).
 - `GET /v1/notifications/channels` — Lista los canales cargados dinámicamente.
 - `POST /v1/notifications/dispatch` — Recibe un evento y despacha notificaciones en paralelo (`200` éxito total, `207` éxito parcial, `422` todos fallaron, `400` payload inválido).

@@ -1,3 +1,4 @@
+const path = require('path');
 const express = require('express');
 const { getChannel, listChannels } = require('./channels');
 
@@ -56,6 +57,10 @@ async function dispatchToChannel(channelName, eventType, payload) {
 
 const app = express();
 app.use(express.json());
+
+app.get('/', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'index.html'));
+});
 
 app.get('/health', (_req, res) => {
   res.status(200).json({ status: 'ok' });

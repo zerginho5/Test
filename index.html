@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Notification Hub — Tester</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #f4f6f9;
+      color: #1f2937;
+    }
+    .container {
+      max-width: 900px;
+      margin: 0 auto;
+      display: grid;
+      gap: 20px;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      padding: 20px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+    }
+    h1 { margin: 0 0 6px; font-size: 1.4rem; }
+    h2 { margin: 0 0 12px; font-size: 1rem; color: #374151; }
+    .subtitle { margin: 0; color: #6b7280; font-size: 0.9rem; }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 4px; color: #374151; }
+    input[type="text"], input[type="email"], textarea {
+      width: 100%;
+      padding: 9px 10px;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      font-family: inherit;
+    }
+    textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-height: 150px; resize: vertical; }
+    .channels-box { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding: 8px 0; }
+    .check-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; cursor: pointer; margin: 0; }
+    button {
+      padding: 9px 14px;
+      border: none;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary { background: #2563eb; color: #ffffff; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .btn-secondary { background: #e5e7eb; color: #1f2937; font-size: 0.82rem; padding: 6px 10px; }
+    .btn-secondary:hover { background: #d1d5db; }
+    .actions { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 700;
+    }
+    .badge-ok { background: #dcfce7; color: #166534; }
+    .badge-warn { background: #fef9c3; color: #854d0e; }
+    .badge-err { background: #fee2e2; color: #991b1b; }
+    pre {
+      margin: 10px 0 0;
+      padding: 14px;
+      background: #111827;
+      color: #f9fafb;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.85rem;
+      line-height: 1.45;
+    }
+    .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <div class="row-between">
+        <div>
+          <h1>Notification Hub — Tester</h1>
+          <p class="subtitle">Prueba interactiva de <code>POST /v1/notifications/dispatch</code></p>
+        </div>
+        <span id="healthBadge" class="badge badge-warn">Verificando...</span>
+      </div>
+      <div class="presets">
+        <button type="button" class="btn-secondary" data-preset="ok">Éxito total (200)</button>
+        <button type="button" class="btn-secondary" data-preset="partial">Fallo parcial (207)</button>
+        <button type="button" class="btn-secondary" data-preset="routing">Ruteo por event_type</button>
+        <button type="button" class="btn-secondary" data-preset="fail">Canal inexistente (422)</button>
+      </div>
+    </div>
+
+    <form id="dispatchForm" class="card">
+      <h2>Configuración de la petición</h2>
+
+      <div class="grid">
+        <div>
+          <label for="eventType">event_type</label>
+          <input id="eventType" type="text" list="eventTypesList" value="USER_WELCOME" required />
+          <datalist id="eventTypesList">
+            <option value="USER_WELCOME"></option>
+            <option value="ORDER_CREATED"></option>
+            <option value="SECURITY_ALERT"></option>
+          </datalist>
+        </div>
+        <div>
+          <label for="extraChannel">Canal extra / manual (opcional)</label>
+          <input id="extraChannel" type="text" placeholder="ej. telegram" />
+        </div>
+      </div>
+
+      <div style="margin-top: 12px;">
+        <label>Canales cargados dinámicamente</label>
+        <div id="channelsContainer" class="channels-box">Cargando canales...</div>
+        <label class="check-label" style="margin-top: 4px; color: #4b5563;">
+          <input id="omitChannels" type="checkbox" />
+          Omitir campo <code>channels</code> (usar ruteo automático por <code>event_type</code>)
+        </label>
+      </div>
+
+      <div class="grid" style="margin-top: 14px;">
+        <div>
+          <label for="email">payload.email</label>
+          <input id="email" type="email" value="dev@example.com" placeholder="destino@correo.com" />
+        </div>
+        <div>
+          <label for="subject">payload.subject (opcional)</label>
+          <input id="subject" type="text" value="Bienvenido a la plataforma" placeholder="Asunto del correo" />
+        </div>
+        <div>
+          <label for="userId">payload.user_id</label>
+          <input id="userId" type="text" value="12345" />
+        </div>
+        <div>
+          <label for="slackChannel">payload.slack_channel (opcional)</label>
+          <input id="slackChannel" type="text" value="#general" />
+        </div>
+      </div>
+
+      <div style="margin-top: 12px;">
+        <label for="message">payload.message</label>
+        <input id="message" type="text" value="Bienvenido a la plataforma" />
+      </div>
+
+      <div style="margin-top: 14px;">
+        <label for="rawBody">JSON a enviar (editable)</label>
+        <textarea id="rawBody"></textarea>
+      </div>
+
+      <div class="actions">
+        <button type="submit" class="btn-primary">Enviar notificación</button>
+        <button type="button" id="syncBtn" class="btn-secondary">Regenerar JSON desde formulario</button>
+      </div>
+    </form>
+
+    <div class="card">
+      <div class="row-between">
+        <h2 style="margin: 0;">Respuesta del servidor</h2>
+        <span id="statusBadge" class="badge badge-warn">Sin envíos</span>
+      </div>
+      <pre id="responseOutput">Envía una petición para ver la respuesta aquí.</pre>
+    </div>
+  </div>
+
+  <script>
+    const elements = {
+      healthBadge: document.getElementById('healthBadge'),
+      channelsContainer: document.getElementById('channelsContainer'),
+      omitChannels: document.getElementById('omitChannels'),
+      eventType: document.getElementById('eventType'),
+      extraChannel: document.getElementById('extraChannel'),
+      email: document.getElementById('email'),
+      subject: document.getElementById('subject'),
+      userId: document.getElementById('userId'),
+      slackChannel: document.getElementById('slackChannel'),
+      message: document.getElementById('message'),
+      rawBody: document.getElementById('rawBody'),
+      form: document.getElementById('dispatchForm'),
+      syncBtn: document.getElementById('syncBtn'),
+      statusBadge: document.getElementById('statusBadge'),
+      responseOutput: document.getElementById('responseOutput'),
+    };
+
+    let availableChannels = [];
+
+    function getSelectedChannels() {
+      const checked = Array.from(
+        elements.channelsContainer.querySelectorAll('input[type="checkbox"]:checked'),
+      ).map((input) => input.value);
+
+      const extra = elements.extraChannel.value.trim();
+      if (extra) {
+        checked.push(extra);
+      }
+      return checked;
+    }
+
+    function buildPayloadFromForm() {
+      const payload = {};
+      if (elements.userId.value.trim()) payload.user_id = elements.userId.value.trim();
+      if (elements.email.value.trim()) payload.email = elements.email.value.trim();
+      if (elements.subject.value.trim()) payload.subject = elements.subject.value.trim();
+      if (elements.slackChannel.value.trim()) payload.slack_channel = elements.slackChannel.value.trim();
+      if (elements.message.value.trim()) payload.message = elements.message.value.trim();
+
+      const body = {
+        event_type: elements.eventType.value.trim(),
+      };
+
+      if (!elements.omitChannels.checked) {
+        body.channels = getSelectedChannels();
+      }
+
+      body.payload = payload;
+      elements.rawBody.value = JSON.stringify(body, null, 2);
+    }
+
+    function setCheckedChannels(names) {
+      const set = new Set(names);
+      elements.channelsContainer.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+        input.checked = set.has(input.value);
+      });
+    }
+
+    function applyPreset(name) {
+      if (name === 'ok') {
+        elements.eventType.value = 'USER_WELCOME';
+        elements.omitChannels.checked = false;
+        elements.extraChannel.value = '';
+        setCheckedChannels(['email', 'slack']);
+        elements.email.value = 'dev@example.com';
+        elements.subject.value = 'Bienvenido a la plataforma';
+        elements.userId.value = '12345';
+        elements.slackChannel.value = '#general';
+        elements.message.value = 'Bienvenido a la plataforma';
+      } else if (name === 'partial') {
+        elements.eventType.value = 'USER_WELCOME';
+        elements.omitChannels.checked = false;
+        elements.extraChannel.value = '';
+        setCheckedChannels(['email', 'slack']);
+        elements.email.value = '';
+        elements.subject.value = '';
+        elements.userId.value = '12345';
+        elements.slackChannel.value = '#general';
+        elements.message.value = 'Prueba sin email para provocar 207';
+      } else if (name === 'routing') {
+        elements.eventType.value = 'ORDER_CREATED';
+        elements.omitChannels.checked = true;
+        elements.extraChannel.value = '';
+        elements.email.value = 'cliente@example.com';
+        elements.subject.value = 'Orden confirmada';
+        elements.userId.value = 'ORD-1001';
+        elements.slackChannel.value = '';
+        elements.message.value = 'Tu pedido fue confirmado';
+      } else if (name === 'fail') {
+        elements.eventType.value = 'USER_WELCOME';
+        elements.omitChannels.checked = false;
+        setCheckedChannels([]);
+        elements.extraChannel.value = 'telegram';
+        elements.email.value = 'dev@example.com';
+        elements.message.value = 'Canal no registrado';
+      }
+      buildPayloadFromForm();
+    }
+
+    async function loadInitialState() {
+      try {
+        const [healthRes, channelsRes] = await Promise.all([
+          fetch('/health'),
+          fetch('/v1/notifications/channels'),
+        ]);
+
+        if (healthRes.ok) {
+          elements.healthBadge.textContent = 'API Online';
+          elements.healthBadge.className = 'badge badge-ok';
+        } else {
+          elements.healthBadge.textContent = 'API Error';
+          elements.healthBadge.className = 'badge badge-err';
+        }
+
+        const data = await channelsRes.json();
+        availableChannels = data.channels || [];
+        elements.channelsContainer.innerHTML = '';
+
+        availableChannels.forEach((name) => {
+          const label = document.createElement('label');
+          label.className = 'check-label';
+          const checkbox = document.createElement('input');
+          checkbox.type = 'checkbox';
+          checkbox.value = name;
+          checkbox.checked = true;
+          checkbox.addEventListener('change', buildPayloadFromForm);
+          label.appendChild(checkbox);
+          label.appendChild(document.createTextNode(name));
+          elements.channelsContainer.appendChild(label);
+        });
+
+        buildPayloadFromForm();
+      } catch (err) {
+        elements.healthBadge.textContent = 'Sin conexión';
+        elements.healthBadge.className = 'badge badge-err';
+        elements.channelsContainer.textContent = 'No se pudieron cargar los canales.';
+      }
+    }
+
+    [
+      elements.eventType,
+      elements.extraChannel,
+      elements.omitChannels,
+      elements.email,
+      elements.subject,
+      elements.userId,
+      elements.slackChannel,
+      elements.message,
+    ].forEach((el) => {
+      el.addEventListener('input', buildPayloadFromForm);
+      el.addEventListener('change', buildPayloadFromForm);
+    });
+
+    elements.syncBtn.addEventListener('click', buildPayloadFromForm);
+
+    document.querySelectorAll('[data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+    });
+
+    elements.form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      elements.statusBadge.textContent = 'Enviando...';
+      elements.statusBadge.className = 'badge badge-warn';
+
+      try {
+        const res = await fetch('/v1/notifications/dispatch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: elements.rawBody.value,
+        });
+
+        const text = await res.text();
+        let formatted = text;
+        try {
+          formatted = JSON.stringify(JSON.parse(text), null, 2);
+        } catch (_err) {}
+
+        elements.statusBadge.textContent = `HTTP ${res.status}`;
+        if (res.status === 200) {
+          elements.statusBadge.className = 'badge badge-ok';
+        } else if (res.status === 207) {
+          elements.statusBadge.className = 'badge badge-warn';
+        } else {
+          elements.statusBadge.className = 'badge badge-err';
+        }
+
+        elements.responseOutput.textContent = formatted;
+      } catch (err) {
+        elements.statusBadge.textContent = 'Error de red';
+        elements.statusBadge.className = 'badge badge-err';
+        elements.responseOutput.textContent = err.message;
+      }
+    });
+
+    loadInitialState();
+  </script>
+</body>
+</html>
