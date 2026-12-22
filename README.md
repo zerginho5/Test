@@ -1,11 +1,12 @@
 # Notification Hub (PoC)
 
-Microservicio minimalista de notificaciones en **Node.js (CommonJS)** y **Express**, con carga dinámica de canales, aislamiento de fallos por canal, integración opcional con **SendGrid**, pruebas con Jest, interfaz web de pruebas y soporte para Docker.
+Servicio de notificaciones en Node.js (CommonJS) y Express. Expone un endpoint único para recibir eventos y despacharlos a distintos canales con carga dinámica de adaptadores, aislamiento de fallos por canal, envío opcional de correos reales con SendGrid, pruebas en Jest y soporte para Docker.
 
-## Demo en vivo (Render)
+## Demo en vivo
 
-- **URL:** `https://<tu-servicio>.onrender.com` *(abre la interfaz HTML para probar el endpoint directamente desde el navegador)*.
-- **Nota:** Al estar desplegado en el plan gratuito de Render, la primera petición tras un periodo de inactividad puede tardar ~30 segundos en despertar la instancia (*cold start*).
+- URL: https://test-te17.onrender.com/
+- Al entrar en la raíz se carga una página HTML simple para probar `POST /v1/notifications/dispatch` desde el navegador.
+- Nota: está montado en el plan gratuito de Render, así que si estuvo inactivo la primera petición puede tardar ~30 segundos en despertar la instancia.
 
 ## Estructura
 
@@ -32,20 +33,21 @@ npm install
 npm start
 ```
 
-El servidor inicia en `http://localhost:3000` (configurable con `PORT`).
+Levanta en `http://localhost:3000` (o el puerto definido en `PORT`).
 
-### Envío real de correos con SendGrid (opcional)
+### Envío real con SendGrid (opcional)
 
-Por defecto el canal `email` opera en modo simulado. Para enviar correos reales usando la API v3 de SendGrid (sin instalar dependencias extra), define estas dos variables de entorno con tu API Key y un remitente verificado en SendGrid:
+Por defecto el canal `email` funciona en modo simulado. Si quieres enviar correos reales contra la API v3 de SendGrid, crea un archivo `.env` en la raíz (o configura las variables en Render / Docker) con tu API Key y un remitente verificado en SendGrid:
 
-```bash
-SENDGRID_API_KEY="SG.tu_api_key"
-SENDGRID_FROM_EMAIL="tu_remitente_verificado@tudominio.com"
+```env
+PORT=3000
+SENDGRID_API_KEY=SG.tu_api_key
+SENDGRID_FROM_EMAIL=remitente_verificado@tudominio.com
 ```
 
-También puedes pasar `payload.subject` opcionalmente en el JSON del request (si se omite usa `[<event_type>] Notification`).
+`app.js` lee el `.env` local al iniciar sin librerías extra. También puedes mandar `payload.subject` opcionalmente; si no viene, usa `[<event_type>] Notification`.
 
-## Pruebas unitarias y de integración (Jest)
+## Pruebas (Jest)
 
 ```bash
 npm test
@@ -59,7 +61,7 @@ Con Docker Compose:
 docker compose up --build
 ```
 
-O directamente con Docker:
+O directo con Docker:
 
 ```bash
 docker build -t notification-hub .
@@ -68,14 +70,14 @@ docker run -p 3000:3000 notification-hub
 
 ## Endpoints
 
-- `GET /` — Interfaz HTML interactiva (`index.html`) para probar el endpoint desde el navegador.
-- `GET /health` — Verifica que el servicio está activo (`{ "status": "ok" }`).
-- `GET /v1/notifications/channels` — Lista los canales cargados dinámicamente.
-- `POST /v1/notifications/dispatch` — Recibe un evento y despacha notificaciones en paralelo (`200` éxito total, `207` éxito parcial, `422` todos fallaron, `400` payload inválido).
+- `GET /`: Interfaz HTML (`index.html`) para probar el servicio desde el navegador.
+- `GET /health`: Verifica que el servicio responde (`{ "status": "ok" }`).
+- `GET /v1/notifications/channels`: Devuelve los canales cargados desde `channels/`.
+- `POST /v1/notifications/dispatch`: Recibe el evento y despacha en paralelo (`200` todo ok, `207` fallo parcial, `422` todos fallaron, `400` payload inválido).
 
 ## Ejemplos con `curl`
 
-### 1. Éxito total (`200 OK`)
+### 1. Éxito total (200)
 
 ```bash
 curl -i -X POST http://localhost:3000/v1/notifications/dispatch \
@@ -91,9 +93,9 @@ curl -i -X POST http://localhost:3000/v1/notifications/dispatch \
   }'
 ```
 
-### 2. Fallo parcial (`207 Multi-Status`)
+### 2. Fallo parcial (207)
 
-`slack` se envía correctamente mientras `email` falla por ausencia de `payload.email` (o si se incluye un canal inexistente):
+`slack` se envía correctamente mientras `email` falla por no traer `payload.email`:
 
 ```bash
 curl -i -X POST http://localhost:3000/v1/notifications/dispatch \
@@ -108,9 +110,9 @@ curl -i -X POST http://localhost:3000/v1/notifications/dispatch \
   }'
 ```
 
-### 3. Ruteo automático por `event_type` (omitiendo `channels`)
+### 3. Ruteo por `event_type` (sin mandar `channels`)
 
-Usa las reglas por defecto definidas en `app.js` (ej. `USER_WELCOME` → `["email", "slack"]`, `ORDER_CREATED` → `["email"]`):
+Usa el mapa `EVENT_ROUTING` de `app.js` (`USER_WELCOME` -> `["email", "slack"]`, `ORDER_CREATED` -> `["email"]`, `SECURITY_ALERT` -> `["slack", "email"]`):
 
 ```bash
 curl -i -X POST http://localhost:3000/v1/notifications/dispatch \
@@ -125,9 +127,9 @@ curl -i -X POST http://localhost:3000/v1/notifications/dispatch \
   }'
 ```
 
-## Cómo agregar un nuevo canal (ej. `telegram.js`) sin tocar `app.js`
+## Cómo agregar un canal nuevo (ej. `telegram.js`) sin tocar `app.js`
 
-1. Crea el archivo `channels/telegram.js` exportando `{ name, validate, send }`:
+1. Crea `channels/telegram.js` exportando `{ name, validate, send }`:
 
 ```js
 function validate(payload) {
@@ -159,4 +161,4 @@ module.exports = {
 };
 ```
 
-2. Reinicia el servidor (`npm start`). `channels/index.js` lo descubrirá automáticamente y estará disponible en `GET /v1/notifications/channels` y en `POST /v1/notifications/dispatch` con `"channels": ["telegram"]`.
+2. Reinicia el servidor (`npm start`). `channels/index.js` lo carga automáticamente y queda disponible en `GET /v1/notifications/channels` y en `POST /v1/notifications/dispatch` con `"channels": ["telegram"]`.

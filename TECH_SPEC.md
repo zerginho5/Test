@@ -1,22 +1,22 @@
 # Technical Design Document (RFC): Notification Hub
 
-- **Versión:** 1.0
-- **Estado:** Propuesta Arquitectónica + Proof of Concept operativa
-- **Stack de la PoC:** Node.js (CommonJS) + Express (JavaScript puro, sin dependencias externas adicionales)
+- Versión: 1.0
+- Stack PoC: Node.js (CommonJS) + Express (`jest` únicamente como dependencia de desarrollo para pruebas)
+- Demo desplegada: https://test-te17.onrender.com/
 
 ---
 
 ## 1. Overview y Arquitectura
 
 ### 1.1 Contexto y Objetivo
-Centralizar el envío de notificaciones hacia distintos canales (Email, Slack, SMS, Telegram, Push, etc.) detrás de un único microservicio (**Notification Hub**) para evitar que cada servicio interno implemente integraciones directas, duplique validaciones o maneje fallos de proveedores de forma inconsistente.
+Centralizar el envío de notificaciones hacia distintos canales (Email, Slack, SMS, Telegram, Push, etc.) detrás de un microservicio único (**Notification Hub**). Con esto evitamos que cada servicio interno implemente su propia integración con proveedores, duplique validaciones o maneje reintentos y errores de forma inconsistente.
 
-El diseño prioriza **simplicidad extrema, bajo acoplamiento y extensibilidad directa**:
-- **Un único endpoint de despacho:** `POST /v1/notifications/dispatch`.
-- **Cero dependencias innecesarias:** solo `express` y módulos nativos de Node (`fs`, `path`).
-- **Auto-descubrimiento de canales:** cualquier módulo agregado en `channels/` que respete el contrato `{ name, validate, send }` queda disponible automáticamente al iniciar el servicio, sin modificar `app.js` ni `channels/index.js`.
+La PoC busca mantener la base lo más simple y mantenible posible sin sacrificar desacople:
+- Un único endpoint de despacho: `POST /v1/notifications/dispatch`.
+- Dependencias mínimas: solo `express` en producción y módulos nativos de Node (`fs`, `path`, `fetch`).
+- Auto-descubrimiento de canales: cualquier archivo `.js` agregado en `channels/` que exporte `{ name, validate, send }` queda registrado al iniciar el servicio sin editar `app.js` ni `channels/index.js`.
 
-### 1.2 Arquitectura de la PoC (Diagrama de Componentes)
+### 1.2 Arquitectura de la PoC (Componentes)
 
 ```mermaid
 flowchart LR
@@ -73,16 +73,16 @@ sequenceDiagram
     end
 ```
 
-### 1.4 Arquitectura Objetivo en Producción (Evolución sin romper contratos)
+### 1.4 Arquitectura Objetivo en Producción
 
-El contrato HTTP del endpoint único y el contrato de los canales (`channels/*.js`) se mantienen intactos al escalar a producción; únicamente se introduce una capa de mensajería asíncrona entre el API y los *workers* de entrega:
+El contrato del endpoint único y el contrato de los adaptadores (`channels/*.js`) no cambian al escalar a producción. El salto consiste en colocar una capa de colas entre el API y los workers de entrega:
 
 ```mermaid
 flowchart LR
     Client["Servicios Internos"] --> GW["API Gateway (Auth + Rate Limit)"]
     GW --> API["Notification Hub API (202 Accepted)"]
     API --> IDEM["Redis (Idempotency-Key)"]
-    API -->|"Fan-out: 1 evento por canal"| MQ["Broker / Colas por Canal (SQS / RabbitMQ / BullMQ)"]
+    API -->|"Fan-out: 1 mensaje por canal"| MQ["Colas por Canal (SQS / RabbitMQ / BullMQ)"]
 
     MQ --> W_EMAIL["Worker Email (channels/email.js)"]
     MQ --> W_SLACK["Worker Slack (channels/slack.js)"]
@@ -97,35 +97,34 @@ flowchart LR
 
 ## 2. Justificación de Decisiones (Trade-offs)
 
-| Decisión | Alternativa considerada | Pros de la decisión elegida | Contras y mitigación |
+| Decisión | Alternativa descartada | Por qué se eligió | Desventajas / camino a producción |
 | :--- | :--- | :--- | :--- |
-| **Despacho síncrono paralelo (`Promise.allSettled`) con `200`/`207`/`422` en la PoC** | Cola asíncrona externa (`202 Accepted` + Redis/RabbitMQ) desde el día 1 | Cero infraestructura externa, retroalimentación inmediata del estado de cada canal, ideal para validar contratos y reglas de ruteo en una PoC liviana. | En producción acopla la latencia HTTP al proveedor más lento y no persiste fallos si el proceso cae. **Mitigación:** en la sección 5 se detalla la transición directa a colas por canal manteniendo intacto `channels/*.js`. |
-| **`Promise.allSettled` con respuesta granular (`207 Multi-Status`)** | `Promise.all` (fallar todo si un canal falla) o ejecución secuencial con `for...of` | Aísla fallos parciales (si `email` falla, `slack` igualmente se entrega) y reduce la latencia total al tiempo del canal más lento en lugar de la suma de todos. | El cliente debe inspeccionar `results[]` ante un `207` para saber qué canal falló. |
-| **Auto-descubrimiento dinámico en `channels/index.js` (`fs` + `path`)** | `switch (channel)` en `app.js` o registro manual centralizado | Cumple estrictamente el **Open/Closed Principle (OCP)**: agregar `telegram.js` requiere **0 cambios** en `app.js` y `channels/index.js`. | Los errores de un módulo mal formado se detectan al arrancar el servidor. **Mitigación:** `channels/index.js` valida que cada archivo exporte `name`, `validate` y `send` antes de registrarlo. |
-| **Funciones puras y objetos planos (CommonJS)** | Clases ES6, herencia (`BaseChannel`) o frameworks opinados (NestJS) | Código directo, legible en minutos, sin *boilerplate* ni acoplamiento a jerarquías de herencia o decoradores. | Sin chequeo estático en compilación. **Mitigación:** contrato pequeño y explícito (`{ name, validate, send }`) fácil de validar al arranque y cubrir con pruebas de contrato. |
-| **Ruteo híbrido (`channels` explícito + `EVENT_ROUTING` por `event_type`)** | Exigir siempre `channels` en el cliente o forzar solo reglas internas | Permite tanto invocaciones explícitas como desacoplamiento total donde el emisor solo publica el evento de dominio (`ORDER_CREATED`) sin saber qué canales están suscritos. | Mantener reglas en memoria requiere redeploy para cambiarlas. **Mitigación:** en producción `EVENT_ROUTING` se mueve a configuración externa o base de datos con caché. |
+| Despacho paralelo síncrono (`Promise.allSettled` + `200`/`207`/`422`) en la PoC | Cola asíncrona externa (`202 Accepted` + Redis/RabbitMQ) desde el inicio | Permite levantar y probar la PoC sin infraestructura extra y devuelve el resultado exacto de cada canal en la misma respuesta. | En alto tráfico acopla la respuesta HTTP a la latencia del proveedor más lento y no persiste fallos ante caídas. En producción se mueve a colas por canal conservando `channels/*.js` intacto. |
+| `Promise.allSettled` con respuesta granular (`207`) | `Promise.all` o envío secuencial en un `for` | Si un canal falla o no existe, los demás igual se ejecutan; además el tiempo total es el del canal más lento y no la suma de todos. | El servicio cliente tiene que revisar `results[]` cuando recibe un `207` para identificar fallos parciales. |
+| Auto-discovery en `channels/index.js` (`fs` + `path`) | `switch (channel)` en `app.js` o registro manual | Cumple Open/Closed de forma directa: agregar `telegram.js` requiere cero cambios en `app.js` ni en `channels/index.js`. | Un canal mal exportado se detecta al arrancar; por eso `channels/index.js` valida que existan `name`, `validate` y `send` al cargar. |
+| Funciones y objetos planos en CommonJS | Clases, herencia (`BaseChannel`) o frameworks como NestJS | Menos boilerplate, código fácil de leer y probar sin depender de decoradores ni jerarquías de herencia. | No hay chequeo de tipos en compilación; se compensa con un contrato mínimo de 3 campos y pruebas automatizadas en `app.test.js`. |
+| Ruteo híbrido (`channels` explícito + `EVENT_ROUTING`) | Exigir siempre `channels` o permitir solo reglas internas | Sirve tanto para servicios que ya saben a qué canal enviar como para los que solo publican un `event_type` de dominio (`ORDER_CREATED`). | Hoy las reglas viven en memoria; en producción conviene sacar `EVENT_ROUTING` a base de datos o configuración dinámica con caché. |
 
 ---
 
 ## 3. Contrato de API y Eventos
 
-### 3.1 Endpoints Expuestos
+### 3.1 Endpoints
 
-| Método | Ruta | Propósito |
+| Método | Ruta | Uso |
 | :--- | :--- | :--- |
-| `POST` | `/v1/notifications/dispatch` | **Endpoint único de negocio** para recibir eventos y despachar notificaciones. |
-| `GET` | `/v1/notifications/channels` | Soporte operativo: lista los canales cargados dinámicamente. |
-| `GET` | `/health` | *Healthcheck* de disponibilidad (`{ "status": "ok" }`). |
-| `GET` | `/` | Interfaz web ligera (`index.html`) para pruebas manuales interactivas del endpoint. |
+| `POST` | `/v1/notifications/dispatch` | Endpoint principal para recibir eventos y despachar notificaciones. |
+| `GET` | `/v1/notifications/channels` | Lista los canales cargados dinámicamente. |
+| `GET` | `/health` | Healthcheck básico (`{ "status": "ok" }`). |
+| `GET` | `/` | Página HTML simple (`index.html`) para pruebas manuales desde el navegador. |
 
 ### 3.2 Petición (`POST /v1/notifications/dispatch`)
 
-**Headers:**
+Headers:
 - `Content-Type: application/json`
-- *(Recomendado en producción)* `Idempotency-Key: <uuid>` para evitar duplicados ante reintentos HTTP.
-- *(Recomendado en producción)* `X-Correlation-Id: <uuid>` para trazabilidad entre microservicios.
+- Opcionales recomendados en producción: `Idempotency-Key` (evitar duplicados en reintentos de red) y `X-Correlation-Id` (trazabilidad entre servicios).
 
-**Body (JSON):**
+Body:
 ```json
 {
   "event_type": "USER_WELCOME",
@@ -141,12 +140,12 @@ flowchart LR
 | Campo | Tipo | Obligatorio | Reglas |
 | :--- | :--- | :---: | :--- |
 | `event_type` | `string` | Sí | String no vacío (se normaliza a mayúsculas). |
-| `channels` | `string[]` | No | Si se envía, debe ser un arreglo no vacío de strings (se normaliza a minúsculas y se deduplica). Si se omite, se resuelve desde `EVENT_ROUTING[event_type]`. |
-| `payload` | `object` | Sí | Objeto JSON plano con los datos del evento. Cada canal valida únicamente los campos que necesita. |
+| `channels` | `string[]` | No | Arreglo no vacío de strings (se normaliza a minúsculas y se deduplica). Si se omite, se busca en `EVENT_ROUTING[event_type]`. |
+| `payload` | `object` | Sí | Objeto JSON plano. Cada canal valida solo los campos que requiere (por ejemplo, `email` exige `payload.email` y acepta `payload.subject` opcional). |
 
 ### 3.3 Respuestas HTTP
 
-#### `200 OK` — Todos los canales entregados
+#### 200 OK (todos los canales entregados)
 ```json
 {
   "event_type": "USER_WELCOME",
@@ -162,14 +161,14 @@ flowchart LR
     {
       "channel": "email",
       "status": "sent",
-      "detail": "Email simulated for dev@example.com [USER_WELCOME]: Bienvenido a la plataforma",
-      "sentAt": "2026-12-21T23:00:00.001Z"
+      "detail": "Email sent via SendGrid to dev@example.com [USER_WELCOME]",
+      "sentAt": "2026-12-21T23:00:00.120Z"
     }
   ]
 }
 ```
 
-#### `207 Multi-Status` — Éxito parcial (aislamiento de fallos)
+#### 207 Multi-Status (éxito parcial)
 ```json
 {
   "event_type": "USER_WELCOME",
@@ -191,25 +190,25 @@ flowchart LR
 }
 ```
 
-#### `422 Unprocessable Entity` — Todos los canales fallaron
-Misma estructura JSON que `200`/`207`, con `"status": "failed"` y el error específico de cada canal en `results[]` (ej. canal no registrado o payload incompatible con todos los canales destino).
+#### 422 Unprocessable Entity (todos los canales fallaron)
+Devuelve el mismo formato JSON que `200`/`207`, con `"status": "failed"` y el detalle del error por cada canal dentro de `results[]`.
 
-#### `400 Bad Request` — Error de contrato HTTP o JSON malformado
+#### 400 Bad Request (error de contrato o JSON malformado)
 ```json
 {
   "error": "Field \"event_type\" must be a non-empty string"
 }
 ```
 
-#### `404 Not Found` / `500 Internal Server Error`
+#### 404 Not Found / 500 Internal Server Error
 ```json
 {
   "error": "Route not found"
 }
 ```
 
-### 3.4 Contrato Interno de un Canal (`channels/*.js`)
-Cada archivo dentro de `channels/` debe exportar un objeto plano con exactamente tres propiedades:
+### 3.4 Contrato de cada canal (`channels/*.js`)
+Cada módulo en `channels/` exporta un objeto plano con tres propiedades:
 
 ```js
 module.exports = {
@@ -221,57 +220,60 @@ module.exports = {
 };
 ```
 
-> **Integración real en la PoC:** `channels/email.js` soporta envío real mediante la API v3 de **SendGrid** usando el `fetch` nativo de Node (con timeout de 5 s vía `AbortSignal.timeout`) cuando se configuran `SENDGRID_API_KEY` y `SENDGRID_FROM_EMAIL`, con respaldo automático en modo simulado si las credenciales no están presentes.
+En la PoC, `channels/email.js` envía correos reales contra la API v3 de SendGrid usando `fetch` nativo de Node (con timeout de 5 s vía `AbortSignal.timeout`) cuando `SENDGRID_API_KEY` y `SENDGRID_FROM_EMAIL` están configuradas; si no están definidas, cae automáticamente en modo simulado.
 
 ---
 
 ## 4. Estrategia de Extensibilidad
 
-La extensibilidad se apoya en tres principios simples aplicados sin sobre-ingeniería:
-1. **Strategy Pattern funcional:** cada canal encapsula su propia validación (`validate`) y lógica de entrega (`send`) bajo un contrato uniforme.
-2. **Registry con Auto-Discovery (`channels/index.js`):** lee dinámicamente `channels/*.js` (excluyendo `index.js`) usando `fs.readdirSync` y `path.join`, eliminando listas manuales de `import`/`require` en el núcleo.
-3. **Separación entre Ruteo y Entrega:** `app.js` no conoce detalles de SMTP, Slack Webhooks ni Telegram Bot API; únicamente coordina resolución, ejecución paralela y agregación de resultados.
+El desacople se apoya en tres decisiones simples:
+1. **Strategy funcional:** cada canal encapsula su propia validación (`validate`) y envío (`send`) respetando la misma firma.
+2. **Registry con auto-discovery (`channels/index.js`):** recorre `channels/*.js` con `fs.readdirSync` y `path.join` excluyendo `index.js`, evitando listas manuales de `require` en el núcleo.
+3. **Separación entre ruteo y proveedor:** `app.js` no conoce detalles de SendGrid, Slack ni Telegram; solo resuelve canales, ejecuta en paralelo y consolida resultados.
 
-### 4.1 Agregar un nuevo canal (ej. `telegram`)
-**Archivos modificados del core:** ninguno (`0` líneas en `app.js`, `0` líneas en `channels/index.js`).
-
+### 4.1 Cómo agregar un nuevo canal (ej. `telegram`)
+No se modifica `app.js` ni `channels/index.js`:
 1. Crear `channels/telegram.js` exportando `{ name: 'telegram', validate, send }`.
-2. Reiniciar el servicio. El nuevo canal queda disponible inmediatamente en `GET /v1/notifications/channels` y utilizable vía `"channels": ["telegram"]`.
+2. Reiniciar el servicio. Queda disponible de inmediato en `GET /v1/notifications/channels` y en `POST /v1/notifications/dispatch`.
 
-### 4.2 Agregar un nuevo tipo de evento (ej. `INVOICE_PAID`)
-- Si el emisor envía `"channels"` explícitamente, **no se requiere ningún cambio** en el servicio: el nuevo `event_type` funciona de inmediato.
-- Si se desea ruteo automático sin especificar `channels`, basta con agregar una entrada declarativa en `EVENT_ROUTING` (ej. `INVOICE_PAID: ['email', 'telegram']`). En producción, este mapa puede cargarse desde una tabla o archivo de configuración sin redesplegar código.
+Este flujo está cubierto en `app.test.js` creando un archivo temporal `channels/telegram.js`, recargando la app y validando que se descubra y despache sin tocar el núcleo.
+
+### 4.2 Cómo agregar un nuevo tipo de evento (ej. `INVOICE_PAID`)
+- Si el cliente manda `channels` en la petición, no hace falta ningún cambio en el servicio.
+- Si se requiere ruteo automático por defecto, basta agregar la clave en `EVENT_ROUTING` (ej. `INVOICE_PAID: ['email', 'telegram']`). En producción ese mapa se leería desde configuración o base de datos.
 
 ---
 
 ## 5. Manejo de Errores y Resiliencia
 
-### 5.1 Cobertura implementada en la PoC
-1. **Protección de entrada (`400`):** validación de JSON malformado (`SyntaxError`), `event_type`, `payload` y resolución de canales antes de ejecutar envíos.
-2. **Validación descentralizada por canal:** cada canal valida solo sus requisitos (`email.js` exige correo válido; `slack.js` exige `message`), evitando que reglas de un proveedor contaminen el controlador.
-3. **Aislamiento de fallos en paralelo (`Promise.allSettled`):** un canal inexistente, un payload incompleto para un canal o una excepción lanzada en `send()` jamás interrumpe la entrega hacia los demás canales.
+### 5.1 Qué cubre la PoC hoy
+1. **Validación HTTP temprana (`400`):** captura JSON malformado (`SyntaxError`), falta de `event_type`/`payload` o eventos sin canales resolubles antes de ejecutar envíos.
+2. **Validación aislada por canal:** cada canal valida sus propios campos antes de llamar a `send()`.
+3. **Aislamiento de fallos en paralelo (`Promise.allSettled`):** un error de red, un `401` de SendGrid o un canal inexistente no detiene el envío hacia los demás canales.
+4. **Timeouts en llamadas externas:** `channels/email.js` corta llamadas lentas a SendGrid a los 5 segundos con `AbortSignal.timeout(5000)`.
 
-### 5.2 Estrategia de Resiliencia para Producción
-Al conectar proveedores reales (SendGrid/SES, Slack API, Twilio, Telegram) y tráfico alto, el diseño contempla cinco mecanismos complementarios:
+### 5.2 Diseño de Resiliencia para Producción
+Para operar con alto volumen y múltiples proveedores externos, se suman cinco piezas sobre esta misma base:
 
-1. **Procesamiento Asíncrono + Fan-out por Canal:**
-   - El endpoint `POST /v1/notifications/dispatch` valida el contrato, persiste o publica **un mensaje independiente por canal** en un broker (SQS, RabbitMQ o BullMQ/Redis) y responde `202 Accepted` con un `notification_id`.
-   - El fan-out por canal evita reenvíos duplicados: si Slack está caído, solo se reintenta el mensaje de Slack mientras Email ya quedó completado.
+1. **Asincronía (`202 Accepted`) + fan-out en colas por canal:**
+   - El endpoint valida el contrato, publica un mensaje independiente por cada canal destino en un broker (SQS, RabbitMQ o BullMQ/Redis) y responde `202 Accepted` con un `notification_id`.
+   - Al separar 1 mensaje por canal, si Slack falla solo se reintenta Slack sin reenviar el correo por duplicado.
 
-2. **Clasificación de Errores y Reintentos (Exponential Backoff + Jitter):**
-   - **Errores transitorios (reintentables):** timeouts de red, `HTTP 429` (rate limit del proveedor) y `HTTP 5xx`. Se reintentan hasta `maxRetries` (ej. 3 a 5 intentos) con espera exponencial más *jitter* aleatorio para evitar *thundering herd*:
-     $$\text{delay} = \text{baseDelay} \times 2^{(\text{intento} - 1)} \times \text{jitter}(0.8 \dots 1.2)$$
-   - **Errores permanentes (no reintentables):** `HTTP 400`/`401`/`403` o errores de validación de datos. Se descartan de reintentos y pasan directamente a DLQ para revisión.
+2. **Clasificación de fallos y reintentos (Exponential Backoff + Jitter):**
+   - Errores transitorios (`429`, `5xx`, timeouts o caídas de red): se reintentan hasta `maxRetries` (3 a 5 intentos) con backoff exponencial y jitter aleatorio para evitar picos sincronizados al recuperarse un proveedor:
+     ```text
+     delay = baseDelay * 2^(intento - 1) * jitter(0.8 .. 1.2)
+     ```
+   - Errores permanentes (`400`, `401`, `403` o payload inválido): no se reintentan y pasan directo a DLQ.
 
 3. **Dead Letter Queue (DLQ):**
-   - Todo mensaje que agote sus reintentos o sufra un error permanente se mueve a una DLQ conservando `notification_id`, `correlation_id`, `event_type`, `channel`, `payload`, `attempts`, `failedAt` y motivo del error.
-   - Permite disparar alertas operativas cuando la profundidad de la DLQ crece y ejecutar reprocesamiento controlado (*redrive*) tras corregir la incidencia.
+   - Los mensajes que agotan reintentos o fallan de forma permanente caen a una DLQ guardando `notification_id`, `correlation_id`, `event_type`, `channel`, `payload`, `attempts`, `failedAt` y el error.
+   - Permite configurar alertas sobre el tamaño de la DLQ y reprocesar mensajes (*redrive*) una vez resuelto el incidente.
 
-4. **Rate Limiting (Entrante y Saliente):**
-   - **Entrante (protección del Hub):** límite por servicio cliente/IP en API Gateway o Redis (*Sliding Window*), respondiendo `429 Too Many Requests` + header `Retry-After`.
-   - **Saliente (protección de cuotas de proveedores):** cada canal consume desde su propia cola con concurrencia y tasa máxima acorde al proveedor (ej. 1 mensaje/segundo por canal en Slack, límites de envío por segundo en SES/Twilio).
+4. **Rate Limiting (entrante y saliente):**
+   - Entrante: límite por servicio cliente/IP en API Gateway o Redis (*sliding window*), devolviendo `429 Too Many Requests` con header `Retry-After`.
+   - Saliente: cada worker controla su propia tasa y concurrencia según las cuotas del proveedor (ej. límites por segundo de Slack, SendGrid o Twilio).
 
-5. **Idempotencia, Timeouts y Circuit Breaker:**
-   - **Idempotencia:** almacenar `Idempotency-Key` en Redis con TTL (ej. 24 h) para responder con el mismo `notification_id` ante reintentos de red del servicio emisor.
-   - **Timeouts estrictos:** toda llamada HTTP saliente con `AbortSignal.timeout` (ej. 5 s) para evitar conexiones colgadas.
-   - **Circuit Breaker por proveedor:** abrir el circuito temporalmente ante tasas altas de error de un tercero (ej. caída regional de un proveedor SMS) para no saturar *workers* y enrutar rápidamente a reintento diferido.
+5. **Idempotencia y Circuit Breaker:**
+   - Idempotencia: guardar `Idempotency-Key` en Redis con TTL (ej. 24 h) para no duplicar envíos cuando un cliente reintenta por timeout.
+   - Circuit Breaker por proveedor: abrir el circuito temporalmente si un tercero presenta una tasa alta de fallos para evitar saturar workers y derivar los mensajes a reintento diferido.
